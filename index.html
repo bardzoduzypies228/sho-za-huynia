@@ -1,0 +1,840 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta
+    name="viewport"
+    content="width=device-width, height=device-height, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+  />
+
+  <title>p5 Mobile</title>
+
+  <!-- p5.js -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.3/p5.min.js"></script>
+
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #000;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      touch-action: none; /* важно для мобильных */
+    }
+
+    #game-holder {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    canvas {
+      image-rendering: crisp-edges;
+    }
+  </style>
+</head>
+
+<body>
+  <div id="game-holder"></div>
+
+<script>
+  // ============================
+  // ВИРТУАЛЬНОЕ РАЗРЕШЕНИЕ
+  // ============================
+  const BASE_WIDTH = 390;
+  const BASE_HEIGHT = 844;
+
+  const CONFIG = {
+    road: {
+      baseScrollSpeed: 8,
+      shoulderSlowdown: 0.7,
+    },
+    car: {
+      moveSpeed: 5,
+      width: 55,
+      height: 100,
+      maxTiltDeg: 10,
+    },
+    items: {
+      debuff: {
+        size: 52,
+        spawnMinMs: 1000,
+        spawnMaxMs: 2000,
+      },
+      good: {
+        size: 40,
+        spawnMinMs: 2000,
+        spawnMaxMs: 3000,
+      },
+    },
+    bars: {
+      debuffDamage: 10,
+      goodHeal: 20,
+      distanceDrainPerLoop: 2,
+      energyDrainPerLoop: 10,
+    },
+    timings: {
+      explosionMs: 1200,
+      restartPromptMs: 1000,
+      winPromptMs: 1000,
+      introDoubleTapMs: 400,
+    },
+    overlays: {
+      introMaxWidthRatio: 0.78,
+      winTextMaxWidthRatio: 0.85,
+    },
+  };
+
+  let scaleFactor = 1;
+
+  // ============================
+  // УПРАВЛЕНИЕ
+  // ============================
+  let roadImg;
+  let carImg;
+  let debuffImg;
+  let debuffImg2;
+  let goodImg;
+  let explosionGif;
+  let roadYMain = 0;
+  let roadYDuplicate = -BASE_HEIGHT;
+  let baseRoadScrollSpeed = CONFIG.road.baseScrollSpeed;
+  let roadScrollSpeed = baseRoadScrollSpeed;
+
+  let steerLeft = false;
+  let steerRight = false;
+  const carMoveSpeed = CONFIG.car.moveSpeed;
+
+  let carX, carY;
+  let carBaseX;
+  let carWidth = CONFIG.car.width;
+  let carHeight = CONFIG.car.height;
+  let carTilt = 0;
+  let carShakeX = 0;
+  let carShakeY = 0;
+  let debuffs = [];
+  let nextDebuffSpawnAtMs = 0;
+  let debuffSize = CONFIG.items.debuff.size;
+
+  let consciousnessBar = 100;
+  let distanceBar = 100;
+  let energyBar = 100;
+  let goods = [];
+  let nextGoodSpawnAtMs = 0;
+  let goodSize = CONFIG.items.good.size;
+
+  let isGameOver = false;
+  let explosionStartedAtMs = 0;
+  const explosionDurationMs = CONFIG.timings.explosionMs;
+  const restartPromptDelayMs = CONFIG.timings.restartPromptMs;
+  let explosionX = 0;
+  let explosionY = 0;
+
+  let isWinPromptVisible = false;
+  let isWinVideoPlaying = false;
+  let isWinPending = false;
+  let winPromptAtMs = 0;
+  const winPromptDelayMs = CONFIG.timings.winPromptMs;
+  let winVideoEl = null;
+  let winTextOverlayEl = null;
+  let isStartScreen = true;
+  let startOverlayEl = null;
+  let introLastTapAtMs = 0;
+  const introDoubleTapWindowMs = CONFIG.timings.introDoubleTapMs;
+
+  function preload() {
+    roadImg = loadImage("road.png");
+    carImg = loadImage("tesla.png");
+    debuffImg = loadImage(
+      "bad.png",
+      () => console.log("[DEBUFF] image loaded: bad.png"),
+      () => console.log("[DEBUFF] image load failed: bad.png")
+    );
+    debuffImg2 = loadImage(
+      "bad2.png",
+      () => console.log("[DEBUFF] image loaded: bad2.png"),
+      () => console.log("[DEBUFF] image load failed: bad2.png")
+    );
+    goodImg = loadImage(
+      "good.png",
+      () => console.log("[GOOD] image loaded: good.png"),
+      () => console.log("[GOOD] image load failed: good.png")
+    );
+    explosionGif = loadImage(
+      "explosion.gif",
+      () => console.log("[GAME] image loaded: explosion.gif"),
+      () => console.log("[GAME] image load failed: explosion.gif")
+    );
+  }
+
+  function setup() {
+    const c = createCanvas(BASE_WIDTH, BASE_HEIGHT);
+    c.parent("game-holder");
+
+    pixelDensity(Math.min(window.devicePixelRatio || 1, 2));
+    imageMode(CENTER);
+
+    noStroke();
+    resizeGame();
+
+    resetGameState();
+    isStartScreen = true;
+    ensureStartOverlayElement();
+    if (startOverlayEl) {
+      startOverlayEl.style.display = "block";
+    }
+    debuffs = [];
+    goods = [];
+  }
+
+  function ensureStartOverlayElement() {
+    if (startOverlayEl) return;
+
+    const holder = document.getElementById("game-holder");
+    startOverlayEl = document.createElement("div");
+    startOverlayEl.textContent = "Суть игры - помочь водителю тесты Михаилу добраться домой из дурки. Для управления машиной нажимай на левую или правую часть экрана. Оминай шприцы и упаковки с Триптазином, но собирай розетки чтоб зарядить теслочку.\n\nДля начала игры - двойной тап";
+    startOverlayEl.style.position = "absolute";
+    startOverlayEl.style.left = "50%";
+    startOverlayEl.style.top = "50%";
+    startOverlayEl.style.transform = "translate(-50%, -50%)";
+    startOverlayEl.style.zIndex = "40";
+    startOverlayEl.style.display = "none";
+    startOverlayEl.style.color = "#fff";
+    startOverlayEl.style.background = "rgba(0, 0, 0, 0.6)";
+    startOverlayEl.style.padding = "16px 20px";
+    startOverlayEl.style.textAlign = "center";
+    startOverlayEl.style.fontSize = "20px";
+    startOverlayEl.style.lineHeight = "1.4";
+    startOverlayEl.style.whiteSpace = "pre-line";
+    startOverlayEl.style.maxWidth = (CONFIG.overlays.introMaxWidthRatio * 100) + "%";
+    startOverlayEl.style.boxSizing = "border-box";
+    holder.appendChild(startOverlayEl);
+
+    updateWinVideoLayout();
+  }
+
+  function startGameFromIntro() {
+    if (!isStartScreen) return;
+    isStartScreen = false;
+    if (startOverlayEl) {
+      startOverlayEl.style.display = "none";
+    }
+    steerLeft = false;
+    steerRight = false;
+    scheduleNextDebuffSpawn();
+    scheduleNextGoodSpawn();
+    console.log("[GAME] started from intro");
+  }
+
+  function registerIntroTap() {
+    const now = millis();
+    const delta = now - introLastTapAtMs;
+
+    if (delta > 0 && delta <= introDoubleTapWindowMs) {
+      introLastTapAtMs = 0;
+      startGameFromIntro();
+      return;
+    }
+
+    introLastTapAtMs = now;
+    console.log("[INTRO] first tap registered");
+  }
+
+  function isWorldFrozenState() {
+    return isStartScreen || isGameOver || isWinPending || isWinPromptVisible || isWinVideoPlaying;
+  }
+
+  function isControlInputBlocked() {
+    return isStartScreen || isGameOver || isWinPending || isWinPromptVisible || isWinVideoPlaying;
+  }
+
+  function clearSteer() {
+    steerLeft = false;
+    steerRight = false;
+  }
+
+  function setSteerFromPointer(px, py) {
+    steerLeft = isOnLeftBtn(px, py);
+    steerRight = isOnRightBtn(px, py);
+  }
+
+  function handleGlobalPressActions() {
+    if (isStartScreen) {
+      registerIntroTap();
+      return true;
+    }
+    if (isWinPending) return true;
+    if (isWinPromptVisible) {
+      playWinVideo();
+      return true;
+    }
+    if (isWinVideoPlaying) return true;
+    if (canRestartNow()) {
+      resetGameState();
+      return true;
+    }
+    if (isGameOver) return true;
+
+    return false;
+  }
+
+  function ensureWinVideoElement() {
+    if (winVideoEl) return;
+
+    const holder = document.getElementById("game-holder");
+    winVideoEl = document.createElement("video");
+    winVideoEl.src = "win.mp4";
+    winVideoEl.preload = "auto";
+    winVideoEl.playsInline = true;
+    winVideoEl.loop = true;
+    winVideoEl.setAttribute("playsinline", "");
+    winVideoEl.style.position = "absolute";
+    winVideoEl.style.left = "50%";
+    winVideoEl.style.top = "50%";
+    winVideoEl.style.transform = "translate(-50%, -50%)";
+    winVideoEl.style.objectFit = "fill";
+    winVideoEl.style.zIndex = "20";
+    winVideoEl.style.display = "none";
+    winVideoEl.style.background = "#000";
+    holder.appendChild(winVideoEl);
+
+    winTextOverlayEl = document.createElement("div");
+    winTextOverlayEl.textContent = "Водитель успешно доехал домой из дурки, миновав все препяпятствия. Вкусно поел любимое хрючево и лег спать. Конец.";
+    winTextOverlayEl.style.position = "absolute";
+    winTextOverlayEl.style.left = "50%";
+    winTextOverlayEl.style.top = "50%";
+    winTextOverlayEl.style.transform = "translate(-50%, -50%)";
+    winTextOverlayEl.style.zIndex = "30";
+    winTextOverlayEl.style.display = "none";
+    winTextOverlayEl.style.color = "#fff";
+    winTextOverlayEl.style.background = "rgba(0, 0, 0, 0.6)";
+    winTextOverlayEl.style.padding = "16px 20px";
+    winTextOverlayEl.style.textAlign = "center";
+    winTextOverlayEl.style.fontSize = "20px";
+    winTextOverlayEl.style.lineHeight = "1.4";
+    winTextOverlayEl.style.maxWidth = (CONFIG.overlays.winTextMaxWidthRatio * 100) + "%";
+    winTextOverlayEl.style.boxSizing = "border-box";
+    holder.appendChild(winTextOverlayEl);
+
+    winVideoEl.addEventListener("ended", () => {
+      isWinVideoPlaying = false;
+      console.log("[WIN] video ended");
+    });
+
+    updateWinVideoLayout();
+  }
+
+  function updateWinVideoLayout() {
+    if (!winVideoEl) return;
+    const scaledWidth = BASE_WIDTH * scaleFactor + "px";
+    const scaledHeight = BASE_HEIGHT * scaleFactor + "px";
+    winVideoEl.style.width = scaledWidth;
+    winVideoEl.style.height = scaledHeight;
+    if (winTextOverlayEl) {
+      winTextOverlayEl.style.width = scaledWidth;
+      winTextOverlayEl.style.maxWidth = scaledWidth;
+      winTextOverlayEl.style.paddingLeft = "18px";
+      winTextOverlayEl.style.paddingRight = "18px";
+    }
+    if (startOverlayEl) {
+      const textMaxWidth = BASE_WIDTH * scaleFactor * CONFIG.overlays.introMaxWidthRatio;
+      startOverlayEl.style.maxWidth = textMaxWidth + "px";
+    }
+  }
+
+  function resetGameState() {
+    ensureWinVideoElement();
+    roadYMain = 0;
+    roadYDuplicate = -height;
+
+    carBaseX = width / 2;
+    carX = carBaseX;
+    carY = height - 150;
+    carTilt = 0;
+    carShakeX = 0;
+    carShakeY = 0;
+    steerLeft = false;
+    steerRight = false;
+    consciousnessBar = 100;
+    energyBar = 100;
+    distanceBar = 100;
+    isGameOver = false;
+    isWinPending = false;
+    isWinPromptVisible = false;
+    isWinVideoPlaying = false;
+    winPromptAtMs = 0;
+    explosionStartedAtMs = 0;
+    explosionX = carX;
+    explosionY = carY;
+    debuffs = [];
+    goods = [];
+    scheduleNextDebuffSpawn();
+    scheduleNextGoodSpawn();
+
+    if (winVideoEl) {
+      winVideoEl.pause();
+      winVideoEl.currentTime = 0;
+      winVideoEl.style.display = "none";
+    }
+    if (winTextOverlayEl) {
+      winTextOverlayEl.style.display = "none";
+    }
+    if (startOverlayEl && !isStartScreen) {
+      startOverlayEl.style.display = "none";
+    }
+
+    console.log("[GAME] reset");
+  }
+
+  function triggerWinReached() {
+    if (isWinPending || isWinPromptVisible || isWinVideoPlaying || isGameOver) return;
+
+    isWinPending = true;
+    isWinPromptVisible = false;
+    winPromptAtMs = millis() + winPromptDelayMs;
+    steerLeft = false;
+    steerRight = false;
+    roadScrollSpeed = 0;
+    console.log("[WIN] reached home, prompt in ms:", winPromptDelayMs);
+  }
+
+  function playWinVideo() {
+    if (!isWinPromptVisible) return;
+    ensureWinVideoElement();
+
+    isWinPending = false;
+    isWinPromptVisible = false;
+    isWinVideoPlaying = true;
+
+    winVideoEl.style.display = "block";
+    if (winTextOverlayEl) {
+      winTextOverlayEl.style.display = "block";
+    }
+    winVideoEl.currentTime = 0;
+    const playPromise = winVideoEl.play();
+    if (playPromise && typeof playPromise.catch === "function") {
+      playPromise.catch((err) => {
+        console.log("[WIN] video play failed", err);
+      });
+    }
+    console.log("[WIN] video started");
+  }
+
+  function triggerGameOver() {
+    if (isGameOver) return;
+
+    isGameOver = true;
+    steerLeft = false;
+    steerRight = false;
+    roadScrollSpeed = 0;
+    explosionX = carX;
+    explosionY = carY;
+    explosionStartedAtMs = millis();
+    console.log("[GAME] game over: explosion started");
+
+    if (explosionGif && typeof explosionGif.reset === "function") {
+      explosionGif.reset();
+    }
+    if (explosionGif && typeof explosionGif.play === "function") {
+      explosionGif.play();
+    }
+  }
+
+  function checkGameOverState() {
+    if (isWinPromptVisible || isWinVideoPlaying) return;
+    if (consciousnessBar <= 0 || energyBar <= 0) {
+      triggerGameOver();
+    }
+  }
+
+  function canRestartNow() {
+    if (!isGameOver) return false;
+    return millis() - explosionStartedAtMs >= explosionDurationMs + restartPromptDelayMs;
+  }
+
+  function drawRestartPrompt() {
+    if (!canRestartNow()) return;
+
+    textAlign(CENTER, CENTER);
+    textSize(30);
+    fill(0, 0, 0, 140);
+    rectMode(CENTER);
+    rect(width / 2, height / 2, width * 0.78, 64, 12);
+    rectMode(CORNER);
+    fill(255);
+    text("Тапни для рестарта", width / 2, height / 2);
+  }
+
+  function drawWinPrompt() {
+    if (isWinPending && millis() >= winPromptAtMs) {
+      isWinPending = false;
+      isWinPromptVisible = true;
+      console.log("[WIN] prompt visible");
+    }
+
+    if (!isWinPromptVisible) return;
+
+    textAlign(CENTER, CENTER);
+    textSize(34);
+    fill(0, 0, 0, 150);
+    rectMode(CENTER);
+    rect(width / 2, height / 2, width * 0.82, 72, 12);
+    rectMode(CORNER);
+    fill(255);
+    text("Ты добрался, тапни", width / 2, height / 2);
+  }
+
+  function scheduleNextDebuffSpawn() {
+    const delayMs = floor(random(CONFIG.items.debuff.spawnMinMs, CONFIG.items.debuff.spawnMaxMs + 1));
+    nextDebuffSpawnAtMs = millis() + delayMs;
+    console.log("[DEBUFF] next spawn in ms:", delayMs);
+  }
+
+  function scheduleNextGoodSpawn() {
+    const delayMs = floor(random(CONFIG.items.good.spawnMinMs, CONFIG.items.good.spawnMaxMs + 1));
+    nextGoodSpawnAtMs = millis() + delayMs;
+    console.log("[GOOD] next spawn in ms:", delayMs);
+  }
+
+  function spawnDebuff() {
+    const spawnPadding = debuffSize / 2;
+    const x = random(spawnPadding, width - spawnPadding);
+    const y = -debuffSize / 2;
+
+    const img = random() < 0.5 ? debuffImg : debuffImg2;
+    const debuff = { x, y, size: debuffSize, img };
+    debuffs.push(debuff);
+    console.log("[DEBUFF] spawned", debuff);
+  }
+
+  function spawnGood() {
+    const spawnPadding = goodSize / 2;
+    const x = random(spawnPadding, width - spawnPadding);
+    const y = -goodSize / 2;
+    const good = { x, y, size: goodSize };
+    goods.push(good);
+    console.log("[GOOD] spawned", good);
+  }
+
+  function onDebuffHit(debuff) {
+    console.log("[DEBUFF] hit", debuff);
+    consciousnessBar = max(0, consciousnessBar - CONFIG.bars.debuffDamage);
+    console.log("[BAR] consciousnessBar:", consciousnessBar);
+    checkGameOverState();
+  }
+
+  function onGoodHit(good) {
+    console.log("[GOOD] hit", good);
+    energyBar = min(100, energyBar + CONFIG.bars.goodHeal);
+    console.log("[BAR] energyBar:", energyBar);
+  }
+
+  function isDebuffCollidingWithCar(debuff) {
+    const dx = abs(debuff.x - carX);
+    const dy = abs(debuff.y - carY);
+    const hitX = dx < debuff.size / 2 + carWidth / 2;
+    const hitY = dy < debuff.size / 2 + carHeight / 2;
+    return hitX && hitY;
+  }
+
+  function isGoodCollidingWithCar(good) {
+    const dx = abs(good.x - carX);
+    const dy = abs(good.y - carY);
+    const hitX = dx < good.size / 2 + carWidth / 2;
+    const hitY = dy < good.size / 2 + carHeight / 2;
+    return hitX && hitY;
+  }
+
+  function updateDebuffs() {
+    if (millis() >= nextDebuffSpawnAtMs) {
+      spawnDebuff();
+      scheduleNextDebuffSpawn();
+    }
+
+    for (let i = debuffs.length - 1; i >= 0; i -= 1) {
+      const debuff = debuffs[i];
+      debuff.y += roadScrollSpeed;
+
+      if (isDebuffCollidingWithCar(debuff)) {
+        onDebuffHit(debuff);
+        console.log("[DEBUFF] removed after hit", debuff);
+        debuffs.splice(i, 1);
+        continue;
+      }
+
+      const isOutsideScreen =
+        debuff.y - debuff.size / 2 > height + 40 ||
+        debuff.x + debuff.size / 2 < -40 ||
+        debuff.x - debuff.size / 2 > width + 40;
+
+      if (isOutsideScreen) {
+        console.log("[DEBUFF] removed offscreen", debuff);
+        debuffs.splice(i, 1);
+      }
+    }
+  }
+
+  function updateGoods() {
+    if (millis() >= nextGoodSpawnAtMs) {
+      spawnGood();
+      scheduleNextGoodSpawn();
+    }
+
+    for (let i = goods.length - 1; i >= 0; i -= 1) {
+      const good = goods[i];
+      good.y += roadScrollSpeed;
+
+      if (isGoodCollidingWithCar(good)) {
+        onGoodHit(good);
+        console.log("[GOOD] removed after hit", good);
+        goods.splice(i, 1);
+        continue;
+      }
+
+      const isOutsideScreen =
+        good.y - good.size / 2 > height + 40 ||
+        good.x + good.size / 2 < -40 ||
+        good.x - good.size / 2 > width + 40;
+
+      if (isOutsideScreen) {
+        console.log("[GOOD] removed offscreen", good);
+        goods.splice(i, 1);
+      }
+    }
+  }
+
+  function renderDebuffs() {
+    for (const debuff of debuffs) {
+      image(debuff.img, debuff.x, debuff.y, debuff.size, debuff.size);
+    }
+  }
+
+  function renderGoods() {
+    for (const good of goods) {
+      image(goodImg, good.x, good.y, good.size, good.size);
+    }
+  }
+
+  function drawBars() {
+    const padX = 16;
+    const barW = width - padX * 2;
+    const barH = 10;
+    const labelSize = 13;
+    const rowH = labelSize + barH + 10;
+
+    textAlign(LEFT, TOP);
+    textSize(labelSize);
+    noStroke();
+
+    // фон под барами
+    const bgPadding = 10;
+    const bgY = 5;
+    const bgH = rowH * 3 + bgPadding;
+    fill(0, 0, 0, 120);
+    rect(padX - 8, bgY, barW + 16, bgH, 8);
+
+    // --- Сознание (фиолетовая) ---
+    const y1 = 14;
+    fill(255);
+    text("Сознание", padX, y1);
+    fill(50, 20, 70);
+    rect(padX, y1 + labelSize + 2, barW, barH, 4);
+    fill(180, 80, 255);
+    rect(padX, y1 + labelSize + 2, barW * (consciousnessBar / 100), barH, 4);
+
+    // --- Энергия (голубая) ---
+    const y2 = y1 + rowH;
+    fill(255);
+    text("Энергия", padX, y2);
+    fill(20, 50, 70);
+    rect(padX, y2 + labelSize + 2, barW, barH, 4);
+    fill(100, 200, 255);
+    rect(padX, y2 + labelSize + 2, barW * (energyBar / 100), barH, 4);
+
+    // --- Осталось до дома (зелёная) ---
+    const y3 = y2 + rowH;
+    fill(255);
+    text("Осталось до дома", padX, y3);
+    fill(30, 50, 30);
+    rect(padX, y3 + labelSize + 2, barW, barH, 4);
+    fill(50, 200, 80);
+    rect(padX, y3 + labelSize + 2, barW * (distanceBar / 100), barH, 4);
+
+    noStroke();
+  }
+
+  function resizeGame() {
+    const scaleX = window.innerWidth / BASE_WIDTH;
+    const scaleY = window.innerHeight / BASE_HEIGHT;
+    scaleFactor = Math.min(scaleX, scaleY);
+
+    const canvas = document.querySelector("canvas");
+    canvas.style.width = BASE_WIDTH * scaleFactor + "px";
+    canvas.style.height = BASE_HEIGHT * scaleFactor + "px";
+    updateWinVideoLayout();
+  }
+
+  function windowResized() {
+    resizeGame();
+  }
+
+  function draw() {
+    const shoulderWidth = width * 0.1;
+    const leftShoulderLimit = shoulderWidth + carWidth / 2;
+    const rightShoulderLimit = width - shoulderWidth - carWidth / 2;
+    const isOnShoulder = carX <= leftShoulderLimit || carX >= rightShoulderLimit;
+
+    const isWorldFrozen = isWorldFrozenState();
+
+    if (!isWorldFrozen) {
+      roadScrollSpeed = isOnShoulder ? baseRoadScrollSpeed * CONFIG.road.shoulderSlowdown : baseRoadScrollSpeed;
+      roadYMain += roadScrollSpeed;
+      roadYDuplicate += roadScrollSpeed;
+    } else {
+      roadScrollSpeed = 0;
+    }
+
+    // Когда дубликат доходит до исходной позиции основного фона,
+    // возвращаем оба слоя в стартовые позиции.
+    if (!isWorldFrozen && roadYDuplicate >= 0) {
+      roadYMain = 0;
+      roadYDuplicate = -height;
+      distanceBar = max(0, distanceBar - CONFIG.bars.distanceDrainPerLoop);
+      energyBar = max(0, energyBar - CONFIG.bars.energyDrainPerLoop);
+      console.log("[BAR] distanceBar:", distanceBar, "energyBar:", energyBar);
+      if (distanceBar <= 0) {
+        triggerWinReached();
+      }
+      checkGameOverState();
+    }
+
+    image(roadImg, width / 2, roadYMain + height / 2, width, height);
+    image(roadImg, width / 2, roadYDuplicate + height / 2, width, height);
+
+    // движение машины по кнопкам
+    if (!isWorldFrozen) {
+      if (steerLeft)  carX = max(carWidth / 2, carX - carMoveSpeed);
+      if (steerRight) carX = min(width - carWidth / 2, carX + carMoveSpeed);
+      updateDebuffs();
+      updateGoods();
+    }
+
+    const maxTilt = radians(CONFIG.car.maxTiltDeg);
+    const targetTilt = steerLeft ? -maxTilt : steerRight ? maxTilt : 0;
+    carTilt = lerp(carTilt, targetTilt, 0.12);
+    carShakeX = isOnShoulder ? random(-2.5, 2.5) : 0;
+    carShakeY = isOnShoulder ? random(-1.5, 1.5) : 0;
+
+    // ============================
+    // РЕНДЕР МАШИНЫ (под рулем)
+    // ============================
+    if (!isGameOver) {
+      push();
+      translate(carX + carShakeX, carY + carShakeY);
+      rotate(carTilt);
+      image(carImg, 0, 0, carWidth, carHeight);
+      pop();
+    } else {
+      if (explosionGif) {
+        image(explosionGif, explosionX, explosionY, carWidth * 2.4, carHeight * 2.2);
+      }
+
+      const explosionElapsedMs = millis() - explosionStartedAtMs;
+      if (explosionElapsedMs >= explosionDurationMs) {
+        if (explosionGif && typeof explosionGif.pause === "function") {
+          explosionGif.pause();
+        }
+        if (explosionGif && typeof explosionGif.numFrames === "function" && typeof explosionGif.setFrame === "function") {
+          const totalFrames = explosionGif.numFrames();
+          if (totalFrames > 0) {
+            explosionGif.setFrame(totalFrames - 1);
+          }
+        }
+      }
+    }
+
+    renderDebuffs();
+    renderGoods();
+    if (!isStartScreen) {
+      drawBars();
+    }
+    drawWinPrompt();
+    drawRestartPrompt();
+  }
+
+  function isOnLeftBtn(px, py) {
+    return px < width / 2;
+  }
+
+  function isOnRightBtn(px, py) {
+    return px >= width / 2;
+  }
+
+  function updateSteerFromTouches() {
+    steerLeft = false;
+    steerRight = false;
+    for (let i = 0; i < touches.length; i++) {
+      const tx = touches[i].x / scaleFactor;
+      const ty = touches[i].y / scaleFactor;
+      if (isOnLeftBtn(tx, ty))  steerLeft = true;
+      if (isOnRightBtn(tx, ty)) steerRight = true;
+    }
+  }
+
+  // p5 callbacks
+  function mousePressed() {
+    if (handleGlobalPressActions()) return false;
+
+    const mx = mouseX / scaleFactor;
+    const my = mouseY / scaleFactor;
+    setSteerFromPointer(mx, my);
+    return false;
+  }
+
+  function mouseReleased() {
+    if (isControlInputBlocked()) return false;
+    clearSteer();
+    return false;
+  }
+
+  function mouseDragged() {
+    if (isControlInputBlocked()) return false;
+    if (mouseIsPressed) {
+      const mx = mouseX / scaleFactor;
+      const my = mouseY / scaleFactor;
+      setSteerFromPointer(mx, my);
+    }
+    return false;
+  }
+
+  function touchStarted() {
+    if (handleGlobalPressActions()) return false;
+    updateSteerFromTouches();
+    return false;
+  }
+
+  function touchEnded() {
+    if (isControlInputBlocked()) return false;
+    updateSteerFromTouches();
+    return false;
+  }
+
+  function touchMoved() {
+    if (isControlInputBlocked()) return false;
+    updateSteerFromTouches();
+    return false;
+  }
+
+  function keyPressed() {
+    if (key === "o" || key === "O") {
+      distanceBar = 5;
+      console.log("[DEBUG] distanceBar forced to", distanceBar);
+      return false;
+    }
+  }
+</script>
+</body>
+</html>
